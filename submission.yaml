@@ -1,0 +1,19 @@
+name: pe-verify-opt
+# Local dev run on free Google AI Studio Gemini Helium (identical family/tier to google-cloud/gemini-helium).
+# Before final Kaggle submission, switch to google-cloud/gemini-4-neon (or google-cloud/gemini-helium / google-cloud/claude-opus-5-5).
+model_api: gemini/gemini-helium
+install: >-
+  uv venv --python 3.12 /opt/harness/venv
+  && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
+serve: /opt/harness/venv/bin/python {src}/serve.py
+env:
+  REASONING_EFFORT: "high"
+  COMPACT_AT_TOKENS: "150000"
+  MAX_OUTPUT_TOKENS: "32000"
+  ENABLE_PREFLIGHT: "1"
+  ENABLE_VISION: "1"
+  ENABLE_PE_WORKFLOW: "1"
+  ENABLE_CRITIC: "1"
+  MAX_CRITIC_ROUNDS: "2"
+  CRITIC_MAX_TURNS: "12"
+  MAX_TURNS: "100"
