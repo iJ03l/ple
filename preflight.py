@@ -161,7 +161,7 @@ if "ezdxf" in avail_set:
     idioms.append("ezdxf: doc = ezdxf.readfile(path); msp = doc.modelspace(); e.dxftype(), e.dxf.layer, e.dxf.text (TEXT) / e.plain_text() (MTEXT)")
 if "ifcopenshell" in avail_set:
     idioms.append("ifcopenshell read/verify: m = ifcopenshell.open(p); import ifcopenshell.geom, ifcopenshell.util.element as u, ifcopenshell.util.unit as uu; scale_m = uu.calculate_unit_scale(m); u.get_psets(e); s=ifcopenshell.geom.settings(); s.set(s.USE_WORLD_COORDS, True); sh=ifcopenshell.geom.create_shape(s, e); verts=np.array(sh.geometry.verts).reshape(-1,3)")
-    idioms.append("ifcopenshell create IFC4: always attach project.UnitsInContext = m.create_entity('IfcUnitAssignment', Units=[m.create_entity('IfcSIUnit', UnitType='LENGTHUNIT', Name='METRE', Prefix='MILLI')]) (or unit.assign_unit(m, length={'is_metric': True, 'raw': 'MILLIMETRE'})); ALWAYS verify generated IFC with uu.calculate_unit_scale(m) and world-space AABB extents + pairwise 3D clash checks!")
+    idioms.append("ifcopenshell create & validate IFC4: attach project.UnitsInContext = m.create_entity('IfcUnitAssignment', Units=[m.create_entity('IfcSIUnit', UnitType='LENGTHUNIT', Name='METRE', Prefix='MILLI')]); validate schema+EXPRESS via: import ifcopenshell.validate, logging; errs=[]; h=logging.Handler(); h.emit=lambda r: errs.append(r.getMessage()); lg=logging.getLogger('ifc'); lg.addHandler(h); ifcopenshell.validate.validate(m, lg, express_rules=True); assert not errs, errs[:5]; also verify uu.calculate_unit_scale(m) and world-space AABB clashes!")
 if "fitz" in avail_set:
     idioms.append("pymupdf: import fitz; doc = fitz.open(p); [pg.get_text() for pg in doc]")
 if "openpyxl" in avail_set:
