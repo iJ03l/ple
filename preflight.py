@@ -348,3 +348,30 @@ PY"""
     pass
   return {}
 
+
+async def check_missing_paths(
+    session: taskbridge.Session, paths: list[str]
+) -> list[str]:
+  """Returns paths that do not exist as non-empty regular files (symlink-safe)."""
+  if not paths:
+    return []
+  import json as _json
+  import shlex as _shlex
+  snippet = (
+      "import json, os; ps = "
+      + _json.dumps(paths)
+      + "; print(json.dumps([p for p in ps if not (os.path.isfile(p) and os.path.getsize(p) > 0)]))"
+  )
+  cmd = f"python3 -c {_shlex.quote(snippet)}"
+  try:
+    res = await session.exec(cmd, timeout_sec=15)
+    raw = (res.get("output") or "").strip()
+    if raw:
+      data = _json.loads(raw.splitlines()[-1])
+      if isinstance(data, list):
+        return [str(x) for x in data]
+  except Exception:
+    pass
+  return []
+
+

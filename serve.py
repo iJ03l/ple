@@ -1457,6 +1457,36 @@ def _critic_passed(verdict_text: str) -> bool:
   return False
 
 
+_DELIV_PATH_RE = re.compile(
+    r"(/(?:filesystem|app/files|app/output|workspace)/[^\s`'\"(),;]+\.(?:zip|ifc|py|xlsx|docx|pdf|dxf))"
+)
+_DELIV_CTX_RE = re.compile(
+    r"\b(write|deliver|deliverable|save|submit|submission|output|package|produce|place|create)\b",
+    re.I,
+)
+_INPUT_SEG_RE = re.compile(
+    r"/(?:input|templates?|reference|standards|drawings)/|SUPERSEDED|TEMPLATE",
+    re.I,
+)
+
+
+def _expected_deliverable_paths(
+    instruction: str, initial_files: dict[str, tuple[int, int]]
+) -> list[str]:
+  """Extracts explicit non-preexisting deliverable file paths cited in the prompt."""
+  out: list[str] = []
+  seen: set[str] = set()
+  for m in _DELIV_PATH_RE.finditer(instruction):
+    p = m.group(1).rstrip(".,;:)'\"")
+    if p in seen or p in initial_files or _INPUT_SEG_RE.search(p):
+      continue
+    ctx = instruction[max(0, m.start() - 120):m.start()]
+    if "/output/" in p or "/submission/" in p or _DELIV_CTX_RE.search(ctx):
+      seen.add(p)
+      out.append(p)
+  return out
+
+
 async def solve(session: taskbridge.Session) -> str:
   """Orchestrates Preflight -> PE Worker -> Clean-Room Critic -> Fix Loop."""
   await session.log(
@@ -1554,38 +1584,68 @@ async def solve(session: taskbridge.Session) -> str:
     else:
       raise
 
-  # Zero-deliverable premature-stop guard: if a model emits a short planning
-  # narration without tool calls (or exhausts exploration turns without writing
-  # any file / calling any MCP tool), force one focused deliverable pass.
+  # Deterministic deliverable-existence & path-mismatch guard: catches both
+  # premature zero-file stops AND relative-path mistakes (e.g., writing
+  # /filesystem/output/submission.zip instead of /filesystem/<task>/output/submission.zip).
   changed_files: list[str] = []
+  expected_targets = (
+      _expected_deliverable_paths(session.instruction, initial_files)
+      if len(session.instruction) >= 200
+      else []
+  )
+  missing_targets: list[str] = []
   if len(session.instruction) >= 200 and not worker.quota_exhausted and not worker_failed_transient:
     post_files = await preflight.capture_file_state(session)
     changed_files = sorted(
         p for p, st in post_files.items() if initial_files.get(p) != st
     )
-    if not changed_files and worker.mcp_calls == 0:
+    missing_targets = await preflight.check_missing_paths(session, expected_targets)
+    if (not changed_files and worker.mcp_calls == 0) or missing_targets:
       rem_guard = session.time_left()
       if rem_guard is None or rem_guard > base_margin + 120:
-        await session.log(
-            "zero-deliverable guard triggered (0 files modified, 0 MCP calls); resuming worker"
-        )
-        worker.max_turns = max(worker.max_turns, worker.turns + 15)
-        try:
-          summary = await worker.run_turn_loop(
+        if missing_targets:
+          await session.log(
+              f"deliverable-path guard triggered: missing {missing_targets};"
+              f" worker modified {len(changed_files)} other file(s); resuming worker"
+          )
+          wrote_hint = (
+              "\nFiles you actually created/modified:\n"
+              + "\n".join(f"  - {p}" for p in changed_files[:20])
+              if changed_files
+              else "\nZero files were created or modified on disk."
+          )
+          guard_msg = (
+              "CRITICAL DELIVERABLE PATH MISMATCH: The following required"
+              " deliverable path(s) DO NOT EXIST (or are empty) on disk:\n"
+              + "\n".join(f"  - {p}" for p in missing_targets)
+              + wrote_hint
+              + "\nYou likely used a relative path from workdir instead of the"
+              " exact absolute path required. Generate/copy and verify the"
+              " complete required deliverable(s) at the EXACT target path(s)"
+              " above right now, then output your concise closing summary."
+          )
+        else:
+          await session.log(
+              "zero-deliverable guard triggered (0 files modified, 0 MCP calls); resuming worker"
+          )
+          guard_msg = (
               "CRITICAL DELIVERABLE CHECK: Zero files were created or modified on disk"
               " yet and zero MCP actions were performed. Do NOT stop with a status note"
               " — build and execute your SSOT script now to write the complete required"
               " deliverable(s) at the exact path(s) requested, verify them on disk,"
-              " and then output your final engineering summary.",
-              stop_margin_sec=worker_margin,
+              " and then output your final engineering summary."
           )
+        worker.max_turns = max(worker.max_turns, worker.turns + 15)
+        try:
+          summary = await worker.run_turn_loop(guard_msg, stop_margin_sec=worker_margin)
         except (QuotaExhausted, openai.APIError, StreamCut) as exc:
           worker_failed_transient = True
-          await session.log(f"zero-deliverable recovery stopped ({str(exc)[:160]})")
+          await session.log(f"deliverable recovery stopped ({str(exc)[:160]})")
         post_files = await preflight.capture_file_state(session)
         changed_files = sorted(
             p for p, st in post_files.items() if initial_files.get(p) != st
         )
+        missing_targets = await preflight.check_missing_paths(session, expected_targets)
 
   critic_rounds_done = 0
   if run_critic and not worker.quota_exhausted and not worker_failed_transient:
@@ -1606,17 +1666,25 @@ async def solve(session: taskbridge.Session) -> str:
           if changed_files
           else "  (NONE — zero workspace files modified!)"
       )
+      missing_block = (
+          "\n=== MISSING REQUIRED DELIVERABLE PATHS (AUTOMATIC FAIL IF STILL MISSING) ===\n"
+          + "\n".join(f"  MISSING: {p}" for p in missing_targets)
+          + "\n"
+          if missing_targets
+          else ""
+      )
       critic_prompt = (
           f"=== TASK BRIEF ===\n{session.instruction}\n\n"
           f"=== WORKSPACE MANIFEST ===\n{manifest[:6000]}\n\n"
-          f"=== FILES CREATED/MODIFIED BY WORKER ({len(changed_files)}) ===\n{changed_block}\n\n"
+          f"=== FILES CREATED/MODIFIED BY WORKER ({len(changed_files)}) ===\n{changed_block}\n"
+          f"{missing_block}\n"
           f"=== CURRENT FILES ON DISK ===\n{disk_snap}\n\n"
           f"=== WORKER CLOSING SUMMARY ===\n{summary[:8000]}\n\n"
           "Audit the deliverables on disk by executing /tmp/_pe_critic/audit.py"
-          " against raw project inputs (template fidelity, spatial partition,"
-          " physics recomputation, superseding records, MCP state, and"
-          " optimization headroom). Return VERDICT: PASS or VERDICT: FAIL with"
-          " numbered defects."
+          " against raw project inputs (exact required target paths, template"
+          " fidelity, spatial partition, physics recomputation, superseding"
+          " records, MCP state, and optimization headroom). Return VERDICT: PASS"
+          " or VERDICT: FAIL with numbered defects."
       )
       critic_margin = (
           base_margin
@@ -1645,9 +1713,21 @@ async def solve(session: taskbridge.Session) -> str:
           f"critic round {rnd} finished ({critic.turns} turns, {critic.images_viewed} imgs): "
           f"{verdict[:200].replace(chr(10), ' ')}"
       )
-      if critic.quota_exhausted or _critic_passed(verdict):
-        if _critic_passed(verdict):
-          await session.log(f"critic round {rnd}: PASS")
+      if critic.quota_exhausted:
+        break
+      if missing_targets and (_critic_passed(verdict) or not verdict):
+        await session.log(
+            f"critic round {rnd}: overriding PASS because required path(s) missing: {missing_targets}"
+        )
+        verdict = (
+            "VERDICT: FAIL\n1. [CRITICAL-G0] Required deliverable path(s) do NOT"
+            " exist on disk: "
+            + ", ".join(missing_targets)
+            + ". Write and verify the complete deliverable(s) at the EXACT"
+            " required path(s) immediately."
+        )
+      elif _critic_passed(verdict):
+        await session.log(f"critic round {rnd}: PASS")
         break
       if not verdict:
         if changed_files or worker.mcp_calls > 0:
@@ -1685,6 +1765,7 @@ async def solve(session: taskbridge.Session) -> str:
       changed_files = sorted(
           p for p, st in post_fix.items() if initial_files.get(p) != st
       )
+      missing_targets = await preflight.check_missing_paths(session, expected_targets)
 
   await session.log(
       f"pe-verify-opt done: worker_turns={worker.turns} "
