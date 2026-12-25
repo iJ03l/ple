@@ -74,7 +74,7 @@ DIRECT_MCP_CHARS = 40_000
 MAX_TOOLS = 128
 KEEP_RECENT_RESULTS = 10
 FINISH_MARGIN_SEC = 180
-RETRY_WAITS = (5, 12, 25, 45, 75, 120, 180)
+RETRY_WAITS = (5, 12, 25, 45, 75, 120, 180, 240)
 DAILY_QUOTA_RE = re.compile(
     r"RequestsPerDay|PerDay|requests per day|daily.*(quota|limit)"
     r"|free-models-per-day|Please retry in \d+h",
@@ -142,12 +142,17 @@ BAD_REQUEST = frozenset({
     "invalid_prompt",
 })
 
-client = openai.AsyncOpenAI(
-    base_url=os.environ.get("MODEL_BASE_URL"),
-    api_key=os.environ.get("MODEL_API_KEY") or "none",
-    max_retries=0,
-    timeout=900,
-)
+
+def _make_client() -> openai.AsyncOpenAI:
+  return openai.AsyncOpenAI(
+      base_url=os.environ.get("MODEL_BASE_URL"),
+      api_key=os.environ.get("MODEL_API_KEY") or "none",
+      max_retries=0,
+      timeout=900,
+  )
+
+
+client = _make_client()
 
 
 def tool(
@@ -875,6 +880,14 @@ class RoleAgent:
       wait = next(waits, None)
       if wait is None:
         raise failure
+      if isinstance(failure, (openai.APIConnectionError, StreamCut)):
+        global client
+        old_client = client
+        client = _make_client()
+        try:
+          await old_client.close()
+        except Exception:
+          pass
       wait_j = wait + random.uniform(0.0, min(5.0, wait * 0.25))
       left = self.session.time_left()
       if left is not None and left - wait_j < reserve:
@@ -1521,13 +1534,31 @@ async def solve(session: taskbridge.Session) -> str:
       max_turns=MAX_TURNS,
       update_final=True,
   )
-  summary = await worker.run_turn_loop(opening, stop_margin_sec=worker_margin)
+  worker_failed_transient = False
+  summary = ""
+  try:
+    summary = await worker.run_turn_loop(opening, stop_margin_sec=worker_margin)
+  except (openai.APIError, StreamCut) as exc:
+    if len(session.instruction) >= 200 and worker.turns >= 2:
+      post_err = await preflight.capture_file_state(session)
+      err_changed = [p for p, st in post_err.items() if initial_files.get(p) != st]
+      if err_changed or worker.mcp_calls > 0:
+        worker_failed_transient = True
+        summary = session.final_message
+        await session.log(
+            f"worker stopped on transient API error ({str(exc)[:180]}) after"
+            f" {worker.turns} turns; preserving {len(err_changed)} modified file(s)"
+        )
+      else:
+        raise
+    else:
+      raise
 
   # Zero-deliverable premature-stop guard: if a model emits a short planning
   # narration without tool calls (or exhausts exploration turns without writing
   # any file / calling any MCP tool), force one focused deliverable pass.
   changed_files: list[str] = []
-  if len(session.instruction) >= 200 and not worker.quota_exhausted:
+  if len(session.instruction) >= 200 and not worker.quota_exhausted and not worker_failed_transient:
     post_files = await preflight.capture_file_state(session)
     changed_files = sorted(
         p for p, st in post_files.items() if initial_files.get(p) != st
@@ -1548,15 +1579,16 @@ async def solve(session: taskbridge.Session) -> str:
               " and then output your final engineering summary.",
               stop_margin_sec=worker_margin,
           )
-        except QuotaExhausted:
-          await session.log("zero-deliverable recovery stopped: daily quota reached")
+        except (QuotaExhausted, openai.APIError, StreamCut) as exc:
+          worker_failed_transient = True
+          await session.log(f"zero-deliverable recovery stopped ({str(exc)[:160]})")
         post_files = await preflight.capture_file_state(session)
         changed_files = sorted(
             p for p, st in post_files.items() if initial_files.get(p) != st
         )
 
   critic_rounds_done = 0
-  if run_critic and not worker.quota_exhausted:
+  if run_critic and not worker.quota_exhausted and not worker_failed_transient:
     critic_sys = prompts.PE_CRITIC_SYSTEM.format(
         workdir=session.workdir,
         vision_note=" Use `view_image` to inspect source drawings and rendered PDFs/plots." if ENABLE_VISION else "",
@@ -1580,9 +1612,11 @@ async def solve(session: taskbridge.Session) -> str:
           f"=== FILES CREATED/MODIFIED BY WORKER ({len(changed_files)}) ===\n{changed_block}\n\n"
           f"=== CURRENT FILES ON DISK ===\n{disk_snap}\n\n"
           f"=== WORKER CLOSING SUMMARY ===\n{summary[:8000]}\n\n"
-          "Audit the deliverables on disk against every hard constraint, superseding"
-          " record, deliverable path/format, MCP state mutation, and optimization"
-          " opportunity. Return VERDICT: PASS or VERDICT: FAIL with numbered defects."
+          "Audit the deliverables on disk by executing /tmp/_pe_critic/audit.py"
+          " against raw project inputs (template fidelity, spatial partition,"
+          " physics recomputation, superseding records, MCP state, and"
+          " optimization headroom). Return VERDICT: PASS or VERDICT: FAIL with"
+          " numbered defects."
       )
       critic_margin = (
           base_margin
@@ -1602,9 +1636,9 @@ async def solve(session: taskbridge.Session) -> str:
       )
       try:
         verdict = await critic.run_turn_loop(critic_prompt, stop_margin_sec=critic_margin)
-      except QuotaExhausted:
+      except (QuotaExhausted, openai.APIError, StreamCut) as exc:
         await session.log(
-            f"critic round {rnd} stopped: daily quota reached; preserving worker deliverables"
+            f"critic round {rnd} stopped ({str(exc)[:180]}); preserving worker deliverables"
         )
         break
       await session.log(
@@ -1640,13 +1674,17 @@ async def solve(session: taskbridge.Session) -> str:
             prompts.WORKER_FIX_PROMPT.format(defects=verdict),
             stop_margin_sec=fix_margin,
         )
-      except QuotaExhausted:
+      except (QuotaExhausted, openai.APIError, StreamCut) as exc:
         await session.log(
-            f"worker fix round {rnd} stopped: daily quota reached; preserving deliverables"
+            f"worker fix round {rnd} stopped ({str(exc)[:180]}); preserving deliverables"
         )
         break
       if worker.quota_exhausted:
         break
+      post_fix = await preflight.capture_file_state(session)
+      changed_files = sorted(
+          p for p, st in post_fix.items() if initial_files.get(p) != st
+      )
 
   await session.log(
       f"pe-verify-opt done: worker_turns={worker.turns} "

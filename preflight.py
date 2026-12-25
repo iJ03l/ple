@@ -79,7 +79,7 @@ pkgs = [
     "pulp", "ortools", "cvxpy", "trimesh", "reportlab", "fpdf",
 ]
 avail_pkgs = [p for p in pkgs if importlib.util.find_spec(p) is not None]
-miss_core = [p for p in ("PIL", "fitz", "pdfplumber", "ezdxf", "ifcopenshell", "openpyxl", "docx", "scipy", "shapely") if p not in avail_pkgs]
+miss_core = [p for p in ("pandas", "PIL", "fitz", "pdfplumber", "ezdxf", "ifcopenshell", "openpyxl", "docx", "scipy", "shapely") if p not in avail_pkgs]
 bins = ["pdftoppm", "pdftotext", "pdfinfo", "soffice", "libreoffice", "tesseract", "zip", "unzip", "gs"]
 avail_bins = [b for b in bins if shutil.which(b)]
 print(f"=== PYTHON PACKAGES INSTALLED: {', '.join(avail_pkgs) or 'none'} ===")
@@ -92,6 +92,11 @@ import struct, time
 t0 = time.monotonic()
 idx_lines = []
 avail_set = set(avail_pkgs)
+sec_files = [(fp, sz) for fp, sz in files if pathlib.Path(fp).suffix.lower() == ".sec"]
+if sec_files:
+    avg_kb = sum(sz for _, sz in sec_files) / max(1, len(sec_files)) / 1024.0
+    sample_sec = [os.path.basename(fp) for fp, _ in sec_files[:6]]
+    idx_lines.append(f"  [SEC-MASTER] {len(sec_files)} guide-spec files (avg {avg_kb:.1f}KB, e.g. {sample_sec}) — parse & preserve full master text verbatim when tailoring!")
 for fp, sz in files:
     if time.monotonic() - t0 > 12.0 or len(idx_lines) >= 45:
         break
@@ -127,8 +132,11 @@ for fp, sz in files:
                 nrows = 1 + sum(1 for _ in fh)
             idx_lines.append(f"  [CSV] {rel}: rows={nrows} hdr={first}")
         elif ext == ".pdf" and "fitz" in avail_set:
-            import fitz
-            doc = fitz.open(fp)
+            try:
+                import pymupdf as _pdf
+            except ImportError:
+                import fitz as _pdf
+            doc = _pdf.open(fp)
             npages = len(doc)
             t1 = ""
             if npages:
@@ -163,7 +171,7 @@ if "ifcopenshell" in avail_set:
     idioms.append("ifcopenshell read/verify: m = ifcopenshell.open(p); import ifcopenshell.geom, ifcopenshell.util.element as u, ifcopenshell.util.unit as uu; scale_m = uu.calculate_unit_scale(m); u.get_psets(e); s=ifcopenshell.geom.settings(); s.set(s.USE_WORLD_COORDS, True); sh=ifcopenshell.geom.create_shape(s, e); verts=np.array(sh.geometry.verts).reshape(-1,3)")
     idioms.append("ifcopenshell create & validate IFC4: attach project.UnitsInContext = m.create_entity('IfcUnitAssignment', Units=[m.create_entity('IfcSIUnit', UnitType='LENGTHUNIT', Name='METRE', Prefix='MILLI')]); validate schema+EXPRESS via: import ifcopenshell.validate, logging; errs=[]; h=logging.Handler(); h.emit=lambda r: errs.append(r.getMessage()); lg=logging.getLogger('ifc'); lg.addHandler(h); ifcopenshell.validate.validate(m, lg, express_rules=True); assert not errs, errs[:5]; also verify uu.calculate_unit_scale(m) and world-space AABB clashes!")
 if "fitz" in avail_set:
-    idioms.append("pymupdf: import fitz; doc = fitz.open(p); [pg.get_text() for pg in doc]")
+    idioms.append("pymupdf: import pymupdf; doc = pymupdf.open(p); [pg.get_text() for pg in doc]")
 if "openpyxl" in avail_set:
     idioms.append("openpyxl: wb = openpyxl.load_workbook(p, data_only=True); ws = wb[name]; list(ws.iter_rows(values_only=True))")
 if idioms:
@@ -243,11 +251,12 @@ async def run_preflight(
       raw = await session.read_file(tpath)
       if raw and b"\0" not in raw[:1024]:
         txt = raw.decode("utf-8", "replace").strip()
-        if txt and txt not in session.instruction:
-          sections.append(
-              f"=== PRELOADED {tpath} ({len(txt)} chars) ===\n{txt[:10_000]}"
-              + ("\n[... truncated; use read_file for remainder ...]" if len(txt) > 10_000 else "")
-          )
+        if txt:
+          if txt not in session.instruction:
+            sections.append(
+                f"=== PRELOADED {tpath} ({len(txt)} chars) ===\n{txt[:10_000]}"
+                + ("\n[... truncated; use read_file for remainder ...]" if len(txt) > 10_000 else "")
+            )
           break
     except taskbridge.TaskError:
       continue
