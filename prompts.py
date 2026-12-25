@@ -41,6 +41,7 @@ Follow this disciplined five-phase engineering workflow on every task:
 4. INDEPENDENT HARD-GATE VERIFICATION (PROVE G = 1)
    - Write and run a standalone verification script (`/tmp/_pe_work/verify.py`) that parses the ACTUAL output files on disk (unzipping archives, loading generated `.xlsx`/`.docx`/`.ifc`/`.dxf`/`.pdf`) and checks:
      * Every required file exists at the exact path and is non-empty and parseable.
+     * For 3D/BIM/CAD deliverables (`.ifc`, `.dxf`), explicitly verify parsed unit scale (e.g., `ifcopenshell.util.unit.calculate_unit_scale(m)` matches mm vs m!), world-space tessellated bounding-box extents against physical room/site dimensions, exact required IFC classes / `PredefinedType` / PropertySets (never leave a required service count at 0!), and **exact pairwise 3D AABB clash & clearance checks** — never stop at checking total entity count.
      * Every hard physical/code constraint passes with explicit margin (DCR <= 1.0, discrete spacing/count rules 100% exact, zero 3D clashes/clearances, unit consistency, mass/load/energy balance, required rounding rules).
      * Every number agrees identically across memos, schedules, drawings, and JSON/CSV tables.
      * If visual deliverables (PDF/DXF/IFC/plots) were produced, render and inspect them with `view_image`.
