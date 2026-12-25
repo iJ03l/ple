@@ -1,7 +1,7 @@
 name: pe-verify-opt
-# Flagship dev evaluation on free Google AI Studio Gemini 4 Hydrogen (matches official Stage 2 google-cloud/gemini-4-hydrogen).
+# Dev evaluation of v2.0 on free Google AI Studio Gemini 3.6 Flash.
 # Before final Kaggle submission, switch to google-cloud/gemini-4-neon (or google-cloud/gemini-helium / google-cloud/claude-opus-5-5).
-model_api: gemini/gemini-4-hydrogen
+model_api: gemini/gemini-3.6-flash
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
