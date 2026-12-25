@@ -18,7 +18,7 @@ IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff
 def _process_image_bytes(
     raw: bytes,
     crop: list[float] | None = None,
-    max_dim: int = 1600,
+    max_dim: int = 1400,
 ) -> tuple[str, dict[str, Any]]:
   """Crops (normalized [x0, y0, x1, y1]) and resizes image bytes to PNG data URI."""
   img = Image.open(io.BytesIO(raw))
@@ -35,16 +35,16 @@ def _process_image_bytes(
       img = img.crop(box)
       crop_info = [round(x0, 3), round(y0, 3), round(x1, 3), round(y1, 3)]
   w, h = img.size
-  cap = max(256, min(int(max_dim), 2400))
+  cap = max(256, min(int(max_dim), 1800))
   if max(w, h) > cap:
     scale = cap / max(w, h)
     img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
   out_buf = io.BytesIO()
   # Use PNG for line drawings / technical schematics so thin text stays sharp,
-  # falling back to high-quality JPEG only if PNG exceeds 1.8 MB.
+  # falling back to high-quality JPEG if PNG exceeds 900 KB (keeps multi-sheet payloads lean).
   img.save(out_buf, format="PNG", optimize=True)
   mime = "image/png"
-  if out_buf.tell() > 1_800_000:
+  if out_buf.tell() > 900_000:
     out_buf = io.BytesIO()
     if img.mode != "RGB":
       img = img.convert("RGB")
@@ -59,6 +59,28 @@ def _process_image_bytes(
       "mime": mime,
   }
   return f"data:{mime};base64,{b64}", meta
+
+
+async def _read_image_safe(session: taskbridge.Session, resolved: str) -> bytes:
+  """Reads an image file, downscaling inside the task container if >10 MB."""
+  try:
+    return await session.read_file(resolved)
+  except taskbridge.TaskError as exc:
+    if "10 MB" not in str(exc):
+      raise
+  shrink_cmd = (
+      f"mkdir -p /tmp/_pe_vis && python3 - <<'PY'\n"
+      f"from PIL import Image\n"
+      f"im = Image.open({resolved!r})\n"
+      f"if im.mode not in ('RGB', 'L'): im = im.convert('RGB')\n"
+      f"im.thumbnail((2400, 2400))\n"
+      f"im.save('/tmp/_pe_vis/shrunk.jpg', format='JPEG', quality=88)\n"
+      f"PY"
+  )
+  res = await session.exec(shrink_cmd, timeout_sec=60)
+  if res.get("exit_code") != 0:
+    raise taskbridge.TaskError(f"failed to shrink >10MB image: {res.get('output', '')[:300]}")
+  return await session.read_file("/tmp/_pe_vis/shrunk.jpg")
 
 
 async def inspect_visual(
@@ -81,7 +103,7 @@ async def inspect_visual(
   page = max(1, int(page or 1))
 
   if ext in IMAGE_EXTS:
-    raw = await session.read_file(resolved)
+    raw = await _read_image_safe(session, resolved)
     if not raw:
       return f"error: {resolved} is empty", None
     url, meta = _process_image_bytes(raw, crop=crop, max_dim=max_dim)
@@ -130,7 +152,7 @@ async def inspect_visual(
     res = await session.exec(render_cmd, timeout_sec=90)
     if res.get("exit_code") != 0:
       return f"error rendering PDF {resolved} page {page}: {res.get('output', '')[:600]}", None
-    raw = await session.read_file("/tmp/_pe_vis/render.png")
+    raw = await _read_image_safe(session, "/tmp/_pe_vis/render.png")
     url, meta = _process_image_bytes(raw, crop=crop, max_dim=max_dim)
     info = (res.get("output") or "").strip().splitlines()[-1] if res.get("output") else ""
     label = f"{resolved} p.{page} @{dpi}dpi ({info}, sent={meta['sent_size']}, crop={meta['crop']})"
@@ -164,7 +186,7 @@ async def inspect_visual(
     res = await session.exec(render_cmd, timeout_sec=90)
     if res.get("exit_code") != 0:
       return f"error rendering DXF {resolved}: {res.get('output', '')[:600]}", None
-    raw = await session.read_file("/tmp/_pe_vis/dxf.png")
+    raw = await _read_image_safe(session, "/tmp/_pe_vis/dxf.png")
     url, meta = _process_image_bytes(raw, crop=crop, max_dim=max_dim)
     label = f"{resolved} (DXF render, sent={meta['sent_size']}, crop={meta['crop']})"
     return f"Rendered {label}. Inspect the attached image below.", {

@@ -79,10 +79,96 @@ pkgs = [
     "pulp", "ortools", "cvxpy", "trimesh", "reportlab", "fpdf",
 ]
 avail_pkgs = [p for p in pkgs if importlib.util.find_spec(p) is not None]
+miss_core = [p for p in ("PIL", "fitz", "pdfplumber", "ezdxf", "ifcopenshell", "openpyxl", "docx", "scipy", "shapely") if p not in avail_pkgs]
 bins = ["pdftoppm", "pdftotext", "pdfinfo", "soffice", "libreoffice", "tesseract", "zip", "unzip", "gs"]
 avail_bins = [b for b in bins if shutil.which(b)]
-print(f"=== PYTHON PACKAGES: {', '.join(avail_pkgs) or 'none'} ===")
-print(f"=== CLI TOOLS: {', '.join(avail_bins) or 'none'} ===")
+print(f"=== PYTHON PACKAGES INSTALLED: {', '.join(avail_pkgs) or 'none'} ===")
+if miss_core:
+    print(f"=== NOT INSTALLED (do NOT import): {', '.join(miss_core)} ===")
+print(f"=== CLI TOOLS INSTALLED: {', '.join(avail_bins) or 'none'} ===")
+
+# Fast zero-token structural index across engineering file formats (strict 12s budget)
+import struct, time
+t0 = time.monotonic()
+idx_lines = []
+avail_set = set(avail_pkgs)
+for fp, sz in files:
+    if time.monotonic() - t0 > 12.0 or len(idx_lines) >= 45:
+        break
+    if sz == 0 or sz > 25_000_000:
+        continue
+    ext = pathlib.Path(fp).suffix.lower()
+    rel = fp
+    try:
+        if ext == ".png":
+            with open(fp, "rb") as fh:
+                hdr = fh.read(24)
+            if hdr[:8] == b"\x89PNG\r\n\x1a\n":
+                w, h = struct.unpack(">II", hdr[16:24])
+                idx_lines.append(f"  [PNG] {rel}: {w}x{h}px")
+        elif ext == ".xlsx" and "openpyxl" in avail_set:
+            import openpyxl
+            wb = openpyxl.load_workbook(fp, read_only=True, data_only=True)
+            s_parts = []
+            for sn in wb.sheetnames[:6]:
+                ws = wb[sn]
+                hdr = []
+                for row in ws.iter_rows(min_row=1, max_row=4, values_only=True):
+                    vals = [str(v).strip()[:28] for v in row if v is not None and str(v).strip()]
+                    if vals:
+                        hdr = vals[:6]
+                        break
+                s_parts.append(f"{sn}(r={ws.max_row}, hdr={hdr})")
+            wb.close()
+            idx_lines.append(f"  [XLSX] {rel}: " + "; ".join(s_parts))
+        elif ext == ".csv":
+            with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+                first = fh.readline().strip()[:140]
+                nrows = 1 + sum(1 for _ in fh)
+            idx_lines.append(f"  [CSV] {rel}: rows={nrows} hdr={first}")
+        elif ext == ".pdf" and "fitz" in avail_set:
+            import fitz
+            doc = fitz.open(fp)
+            npages = len(doc)
+            t1 = ""
+            if npages:
+                lines_p1 = [ln.strip() for ln in doc[0].get_text().splitlines() if ln.strip()]
+                t1 = " | ".join(lines_p1[:2])[:110]
+            doc.close()
+            idx_lines.append(f"  [PDF] {rel}: {npages}p | {t1}")
+        elif ext == ".dxf" and "ezdxf" in avail_set and sz <= 8_000_000:
+            import ezdxf
+            doc = ezdxf.readfile(fp)
+            msp = doc.modelspace()
+            layers = [l.dxf.name for l in doc.layers][:12]
+            n_txt = sum(1 for e in msp if e.dxftype() in ("TEXT", "MTEXT"))
+            idx_lines.append(f"  [DXF] {rel}: ents={len(msp)} txt={n_txt} layers={layers}")
+        elif ext == ".ifc" and "ifcopenshell" in avail_set and sz <= 15_000_000:
+            import ifcopenshell
+            m = ifcopenshell.open(fp)
+            units = [getattr(u, "Name", "") for u in m.by_type("IfcSIUnit") if getattr(u, "UnitType", "") == "LENGTHUNIT"]
+            counts = {t: len(m.by_type(t)) for t in ("IfcBuilding", "IfcWall", "IfcSlab", "IfcOpeningElement", "IfcBeam", "IfcColumn", "IfcSpace") if m.by_type(t)}
+            idx_lines.append(f"  [IFC] {rel}: schema={m.schema} len_unit={units} counts={counts}")
+    except Exception:
+        pass
+if idx_lines:
+    print("=== ENGINEERING CORPUS QUICK INDEX (auto-extracted) ===")
+    for ln in idx_lines:
+        print(ln)
+
+idioms = []
+if "ezdxf" in avail_set:
+    idioms.append("ezdxf: doc = ezdxf.readfile(path); msp = doc.modelspace(); e.dxftype(), e.dxf.layer, e.dxf.text (TEXT) / e.plain_text() (MTEXT)")
+if "ifcopenshell" in avail_set:
+    idioms.append("ifcopenshell: m = ifcopenshell.open(p); import ifcopenshell.geom, ifcopenshell.util.element as u; u.get_psets(e); s=ifcopenshell.geom.settings(); s.set(s.USE_WORLD_COORDS, True); sh=ifcopenshell.geom.create_shape(s, e); verts=np.array(sh.geometry.verts).reshape(-1,3)")
+if "fitz" in avail_set:
+    idioms.append("pymupdf: import fitz; doc = fitz.open(p); [pg.get_text() for pg in doc]")
+if "openpyxl" in avail_set:
+    idioms.append("openpyxl: wb = openpyxl.load_workbook(p, data_only=True); ws = wb[name]; list(ws.iter_rows(values_only=True))")
+if idioms:
+    print("=== VERIFIED LIBRARY IDIOMS (use these exact APIs) ===")
+    for ln in idioms:
+        print("  " + ln)
 PY"""
 
 # Matches explicit paths to task.md or brief files mentioned in the instruction.
@@ -117,23 +203,38 @@ async def run_preflight(
   """Runs a fast read-only reconnaissance pass before Turn 1."""
   sections: list[str] = []
   try:
-    res = await session.exec(PREFLIGHT_CMD, timeout_sec=30)
+    res = await session.exec(PREFLIGHT_CMD, timeout_sec=40)
     out = (res.get("output") or "").strip()
     if out:
-      sections.append(out[:12_000])
+      sections.append(out[:18_000])
   except taskbridge.TaskError as exc:
     await session.log(f"preflight exec skipped: {exc}")
 
-  # Auto-load task.md if it exists in workdir or an explicit directory cited in
-  # the instruction (common across PLE engineering task briefs).
-  candidate_dirs = [session.workdir]
+  # Auto-load task.md / Task.md if it exists in the discovered workspace files
+  # or an explicit directory cited in the instruction.
+  brief_candidates: list[str] = []
+  if sections:
+    for line in sections[0].splitlines():
+      m_f = re.match(r"^\s+(/\S+)\s+\(", line)
+      if not m_f:
+        continue
+      fp = m_f.group(1)
+      base = fp.rsplit("/", 1)[-1].lower()
+      if base in ("task.md", "brief.md", "instructions.md"):
+        brief_candidates.append(fp)
+
   for m in PATH_RE.findall(session.instruction):
     p = m.rstrip(".,;:)'\"")
     if p.startswith(("/filesystem/", "/app/")) and not p.endswith(".zip"):
-      candidate_dirs.append(p.rstrip("/"))
+      d = p.rstrip("/")
+      if d.lower().endswith(".md"):
+        brief_candidates.append(d)
+      else:
+        brief_candidates.append(f"{d}/task.md")
+        brief_candidates.append(f"{d}/Task.md")
+
   checked: set[str] = set()
-  for d in candidate_dirs[:4]:
-    tpath = d if d.endswith("task.md") else f"{d}/task.md"
+  for tpath in brief_candidates[:6]:
     if tpath in checked:
       continue
     checked.add(tpath)
@@ -194,3 +295,46 @@ PY"""
     return (res.get("output") or "").strip()[:6000]
   except taskbridge.TaskError as exc:
     return f"(snapshot unavailable: {exc})"
+
+
+async def capture_file_state(session: taskbridge.Session) -> dict[str, tuple[int, int]]:
+  """Returns {filepath: (mtime_ns, size)} across deliverable trees (zero-token check)."""
+  cmd = r"""python3 - <<'PY'
+import json, os, pathlib
+roots = [os.getcwd(), "/filesystem", "/app/output", "/app/files"]
+seen, state = set(), {}
+for r in roots:
+    p = pathlib.Path(r)
+    if not p.is_dir():
+        continue
+    rr = str(p.resolve())
+    if rr in seen:
+        continue
+    seen.add(rr)
+    for cur, dirs, fnames in os.walk(p):
+        if any(seg in cur for seg in ("/node_modules", "/.venv", "/.git", "/__pycache__", "/app/tools")):
+            dirs[:] = []
+            continue
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".venv", ".git", "__pycache__")]
+        for fn in fnames:
+            if fn.startswith("."):
+                continue
+            fp = os.path.join(cur, fn)
+            try:
+                st = os.stat(fp)
+                state[fp] = [st.st_mtime_ns, st.st_size]
+            except OSError:
+                pass
+print(json.dumps(state))
+PY"""
+  try:
+    res = await session.exec(cmd, timeout_sec=20)
+    raw = (res.get("output") or "").strip()
+    if raw:
+      import json as _json
+      data = _json.loads(raw.splitlines()[-1])
+      return {k: (int(v[0]), int(v[1])) for k, v in data.items()}
+  except Exception:
+    pass
+  return {}
+

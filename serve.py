@@ -68,13 +68,27 @@ CRITIC_MAX_TURNS = int(os.environ.get("CRITIC_MAX_TURNS", "12"))
 MAX_TURNS = int(os.environ.get("MAX_TURNS", "120"))
 MAX_LIVE_IMAGES = int(os.environ.get("MAX_LIVE_IMAGES", "4"))
 
-COMPACT_AT_TOKENS = int(os.environ.get("COMPACT_AT_TOKENS", "150000"))
-TOOL_RESULT_CHARS = 24_000
+COMPACT_AT_TOKENS = int(os.environ.get("COMPACT_AT_TOKENS", "120000"))
+TOOL_RESULT_CHARS = 48_000
 DIRECT_MCP_CHARS = 40_000
 MAX_TOOLS = 128
 KEEP_RECENT_RESULTS = 10
 FINISH_MARGIN_SEC = 180
 RETRY_WAITS = (5, 12, 25, 45, 75, 120, 180)
+DAILY_QUOTA_RE = re.compile(
+    r"RequestsPerDay|PerDay|requests per day|daily.*(quota|limit)"
+    r"|free-models-per-day|Please retry in \d+h",
+    re.I,
+)
+RETRY_DELAY_RE = re.compile(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s", re.I)
+
+
+def _is_daily_quota(error_text: str) -> bool:
+  if DAILY_QUOTA_RE.search(error_text):
+    return True
+  m = RETRY_DELAY_RE.search(error_text)
+  return bool(m and float(m.group(1)) > 600.0)
+
 
 CONTEXT_FULL = re.compile(
     r"context.?(length|window|size|limit)|maximum context|too many"
@@ -157,13 +171,14 @@ BASE_TOOLS = [
     tool(
         "bash",
         "Run a bash command in the task container and return its exit code and"
-        " output. Batch related inspections/calculations into one call when"
-        " practical. Each call starts in workdir; only filesystem state persists.",
+        " output. Prefer writing AND executing Python scripts in one bash call"
+        " (cat << 'EOF' > /tmp/_pe_work/x.py ... EOF && python3 /tmp/_pe_work/x.py)"
+        " instead of separate write_file + bash turns. Starts in workdir.",
         ["command"],
         command={"type": "string"},
         timeout_sec={
             "type": "integer",
-            "description": "Stop the command after this many seconds (default 120).",
+            "description": "Stop the command after this many seconds (default 240).",
         },
     ),
     tool(
@@ -211,7 +226,7 @@ VISION_TOOL = tool(
         "items": {"type": "number"},
         "description": "Optional normalized [x0, y0, x1, y1] crop box in [0, 1].",
     },
-    max_dim={"type": "integer", "description": "Max output pixel dimension (default 1600)."},
+    max_dim={"type": "integer", "description": "Max output pixel dimension (default 1400, max 1800; use 1200 for full-sheet overviews)."},
 )
 
 MCP_CATALOG_TOOLS = [
@@ -279,7 +294,8 @@ def unique_name(name: str, taken: Any) -> str:
 
 
 def visible(text: str) -> str:
-  return re.sub(r"<think>.*?(</think>|$)", "", text or "", flags=re.S).strip()
+  cleaned = re.sub(r"<(think|thought)>.*?(</\1>|$)", "", text or "", flags=re.S | re.I)
+  return cleaned.strip()
 
 
 def extra_fields(part: Any, known: set[str]) -> dict[str, Any]:
@@ -310,9 +326,32 @@ def thinking_blocks(
   return out
 
 
+def reasoning_details_merge(
+    blocks: list[dict[str, Any]], new: list[Any]
+) -> list[dict[str, Any]]:
+  out = [dict(b) for b in blocks]
+  for b in new:
+    if not isinstance(b, dict):
+      continue
+    last = out[-1] if out else None
+    if (
+        last is not None
+        and last.get("type") == b.get("type") == "reasoning.text"
+        and last.get("index") == b.get("index")
+        and not last.get("signature")
+        and not b.get("signature")
+    ):
+      last["text"] = (last.get("text") or "") + (b.get("text") or "")
+      continue
+    out.append(dict(b))
+  return out
+
+
 def merged(old: Any, new: Any, key: str = "") -> Any:
   if key == "thinking_blocks" and isinstance(new, list):
     return thinking_blocks(old if isinstance(old, list) else [], new)
+  if key == "reasoning_details" and isinstance(new, list):
+    return reasoning_details_merge(old if isinstance(old, list) else [], new)
   if isinstance(old, dict) and isinstance(new, dict):
     return {**old, **{k: merged(old.get(k), v, k) for k, v in new.items()}}
   if isinstance(old, list) and isinstance(new, list):
@@ -581,6 +620,10 @@ class OutOfTime(Exception):
   pass
 
 
+class QuotaExhausted(Exception):
+  pass
+
+
 class CutOff(asyncio.TimeoutError):
   pass
 
@@ -629,6 +672,7 @@ class RoleAgent:
     self.turns = 0
     self.images_viewed = 0
     self.mcp_calls = 0
+    self.quota_exhausted = False
 
     tools = list(BASE_TOOLS[:2] if read_only else BASE_TOOLS)
     if allow_vision:
@@ -667,6 +711,15 @@ class RoleAgent:
       self.turns += 1
       try:
         reply = await self.complete(head=head)
+      except QuotaExhausted as exc:
+        self.quota_exhausted = True
+        if self.turns >= 2:
+          await self.session.log(
+              f"{self.role}: daily quota reached after {self.turns - 1} turn(s);"
+              " preserving deliverables on disk and closing cleanly."
+          )
+          return self.session.final_message if self.update_final else ""
+        raise
       except OutOfTime:
         return await self.finish("Time is almost up and the model is not answering.")
       except CutOff:
@@ -724,18 +777,25 @@ class RoleAgent:
 
       left = self.session.time_left()
       if left is not None:
+        cue = ""
+        if self.role == "worker" and ENABLE_PE_WORKFLOW and self.turns in (8, 14):
+          cue = (
+              " | checkpoint: consolidate extraction into /tmp/_pe_work/ and"
+              " ensure a first complete valid deliverable is written on disk"
+              " before further refinement"
+          )
         self.messages[-1]["content"] += (
             f"\n[{int(left // 60)} min left | {self.role} turn"
-            f" {self.turns}/{self.max_turns}]"
+            f" {self.turns}/{self.max_turns}{cue}]"
         )
 
       if pending_images and self.vision_ok:
-        parts: list[dict[str, Any]] = [{
-            "type": "text",
-            "text": "Visual inspection attachments from your tool call(s): "
-            + "; ".join(im["label"] for im in pending_images),
-        }]
-        for im in pending_images:
+        parts: list[dict[str, Any]] = []
+        for idx, im in enumerate(pending_images, 1):
+          parts.append({
+              "type": "text",
+              "text": f"[Image {idx}/{len(pending_images)}] {im['label']}",
+          })
           parts.append({"type": "image_url", "image_url": {"url": im["url"]}})
         self.messages.append({"role": "user", "content": parts})
         pruned = vision.prune_old_images(self.messages, keep_last=MAX_LIVE_IMAGES)
@@ -761,7 +821,7 @@ class RoleAgent:
       text = visible(
           (await self.complete(tool_choice="none", reserve=reserve, head="")).text
       )
-    except (CutOff, openai.OpenAIError, OutOfTime):
+    except (CutOff, openai.OpenAIError, OutOfTime, QuotaExhausted):
       text = ""
     if text and self.update_final:
       self.session.final_message = text
@@ -778,6 +838,18 @@ class RoleAgent:
     while True:
       try:
         reply = await self.stream(self.messages, tool_choice, reserve, head)
+        if reply.finish is None and reply.calls:
+          all_valid = True
+          for c in reply.calls.values():
+            try:
+              if not isinstance(json.loads(c["arguments"] or "{}"), dict):
+                all_valid = False
+                break
+            except ValueError:
+              all_valid = False
+              break
+          if all_valid:
+            reply.finish = "tool_calls"
         if reply.finish is None:
           raise StreamCut("the stream ended without a finish reason")
         await self.record(reply)
@@ -785,6 +857,12 @@ class RoleAgent:
       except openai.APIStatusError as exc:
         if exc.status_code == 400 and await self.remedy(str(exc)):
           continue
+        if exc.status_code == 429 and _is_daily_quota(str(exc)):
+          await self.session.log(
+              f"{self.role} hit non-transient daily quota ({str(exc)[:220]});"
+              " skipping retries."
+          )
+          raise QuotaExhausted(str(exc)[:240]) from exc
         if not (exc.status_code in (408, 409, 429) or exc.status_code >= 500):
           raise
         failure = exc
@@ -1089,7 +1167,7 @@ class RoleAgent:
             page=int(args.get("page", 1) or 1),
             dpi=int(args.get("dpi", 150) or 150),
             crop=args.get("crop"),
-            max_dim=int(args.get("max_dim", 1600) or 1600),
+            max_dim=int(args.get("max_dim", 1400) or 1400),
         )
         if img:
           self.images_viewed += 1
@@ -1171,13 +1249,13 @@ class RoleAgent:
         else posixpath.join(self.session.workdir, path)
     )
 
-  async def bash(self, command: str, timeout_sec: int = 120) -> str:
+  async def bash(self, command: str, timeout_sec: int = 240) -> str:
     cap = int(self.session.limits.get("exec_timeout_sec") or 600)
     left = self.session.time_left()
     if left is not None:
       cap = min(cap, max(1, int(left - self.finish_margin)))
     result = await self.session.exec(
-        command, taskbridge.positive_int(timeout_sec, 120, cap)
+        command, taskbridge.positive_int(timeout_sec, 240, cap)
     )
     note = " (timed out)" if result.get("timed_out") else ""
     return (
@@ -1426,6 +1504,12 @@ async def solve(session: taskbridge.Session) -> str:
       else max(base_margin, min(2400.0, left * 0.20))
   )
 
+  initial_files = (
+      await preflight.capture_file_state(session)
+      if len(session.instruction) >= 200
+      else {}
+  )
+
   worker = RoleAgent(
       session=session,
       mcp_map=mcp_map,
@@ -1439,8 +1523,40 @@ async def solve(session: taskbridge.Session) -> str:
   )
   summary = await worker.run_turn_loop(opening, stop_margin_sec=worker_margin)
 
+  # Zero-deliverable premature-stop guard: if a model emits a short planning
+  # narration without tool calls (or exhausts exploration turns without writing
+  # any file / calling any MCP tool), force one focused deliverable pass.
+  changed_files: list[str] = []
+  if len(session.instruction) >= 200 and not worker.quota_exhausted:
+    post_files = await preflight.capture_file_state(session)
+    changed_files = sorted(
+        p for p, st in post_files.items() if initial_files.get(p) != st
+    )
+    if not changed_files and worker.mcp_calls == 0:
+      rem_guard = session.time_left()
+      if rem_guard is None or rem_guard > base_margin + 120:
+        await session.log(
+            "zero-deliverable guard triggered (0 files modified, 0 MCP calls); resuming worker"
+        )
+        worker.max_turns = max(worker.max_turns, worker.turns + 15)
+        try:
+          summary = await worker.run_turn_loop(
+              "CRITICAL DELIVERABLE CHECK: Zero files were created or modified on disk"
+              " yet and zero MCP actions were performed. Do NOT stop with a status note"
+              " — build and execute your SSOT script now to write the complete required"
+              " deliverable(s) at the exact path(s) requested, verify them on disk,"
+              " and then output your final engineering summary.",
+              stop_margin_sec=worker_margin,
+          )
+        except QuotaExhausted:
+          await session.log("zero-deliverable recovery stopped: daily quota reached")
+        post_files = await preflight.capture_file_state(session)
+        changed_files = sorted(
+            p for p, st in post_files.items() if initial_files.get(p) != st
+        )
+
   critic_rounds_done = 0
-  if run_critic:
+  if run_critic and not worker.quota_exhausted:
     critic_sys = prompts.PE_CRITIC_SYSTEM.format(
         workdir=session.workdir,
         vision_note=" Use `view_image` to inspect source drawings and rendered PDFs/plots." if ENABLE_VISION else "",
@@ -1453,9 +1569,15 @@ async def solve(session: taskbridge.Session) -> str:
         break
       critic_rounds_done = rnd
       disk_snap = await preflight.snapshot_deliverables(session)
+      changed_block = (
+          "\n".join(f"  {p}" for p in changed_files[:60])
+          if changed_files
+          else "  (NONE — zero workspace files modified!)"
+      )
       critic_prompt = (
           f"=== TASK BRIEF ===\n{session.instruction}\n\n"
           f"=== WORKSPACE MANIFEST ===\n{manifest[:6000]}\n\n"
+          f"=== FILES CREATED/MODIFIED BY WORKER ({len(changed_files)}) ===\n{changed_block}\n\n"
           f"=== CURRENT FILES ON DISK ===\n{disk_snap}\n\n"
           f"=== WORKER CLOSING SUMMARY ===\n{summary[:8000]}\n\n"
           "Audit the deliverables on disk against every hard constraint, superseding"
@@ -1478,14 +1600,29 @@ async def solve(session: taskbridge.Session) -> str:
           max_turns=CRITIC_MAX_TURNS,
           update_final=False,
       )
-      verdict = await critic.run_turn_loop(critic_prompt, stop_margin_sec=critic_margin)
+      try:
+        verdict = await critic.run_turn_loop(critic_prompt, stop_margin_sec=critic_margin)
+      except QuotaExhausted:
+        await session.log(
+            f"critic round {rnd} stopped: daily quota reached; preserving worker deliverables"
+        )
+        break
       await session.log(
           f"critic round {rnd} finished ({critic.turns} turns, {critic.images_viewed} imgs): "
           f"{verdict[:200].replace(chr(10), ' ')}"
       )
-      if not verdict or _critic_passed(verdict):
-        await session.log(f"critic round {rnd}: PASS")
+      if critic.quota_exhausted or _critic_passed(verdict):
+        if _critic_passed(verdict):
+          await session.log(f"critic round {rnd}: PASS")
         break
+      if not verdict:
+        if changed_files or worker.mcp_calls > 0:
+          break
+        verdict = (
+            "VERDICT: FAIL\n1. [CRITICAL-G0] Zero deliverable files were created"
+            " or modified on disk. Create and verify all required deliverables at"
+            " the exact target paths immediately."
+        )
 
       # Feed concrete defects back into Worker for targeted fix in place.
       rem2 = session.time_left()
@@ -1498,10 +1635,18 @@ async def solve(session: taskbridge.Session) -> str:
           if rnd == MAX_CRITIC_ROUNDS or rem2 is None
           else max(base_margin, min(1200.0, rem2 * 0.35))
       )
-      summary = await worker.run_turn_loop(
-          prompts.WORKER_FIX_PROMPT.format(defects=verdict),
-          stop_margin_sec=fix_margin,
-      )
+      try:
+        summary = await worker.run_turn_loop(
+            prompts.WORKER_FIX_PROMPT.format(defects=verdict),
+            stop_margin_sec=fix_margin,
+        )
+      except QuotaExhausted:
+        await session.log(
+            f"worker fix round {rnd} stopped: daily quota reached; preserving deliverables"
+        )
+        break
+      if worker.quota_exhausted:
+        break
 
   await session.log(
       f"pe-verify-opt done: worker_turns={worker.turns} "
