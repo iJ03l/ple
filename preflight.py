@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import collections
 import re
 from typing import Any
@@ -26,14 +27,20 @@ SKIP_PREFIXES = ("/app/tools/", "/app/apps/", "/app/server/", "/app/frontend/")
 
 roots = [workdir]
 for cand in ("/filesystem", "/app/files", "/app/input", "/app/output"):
-    p = pathlib.Path(cand)
-    if p.is_dir() and p.resolve() != workdir.resolve():
-        roots.append(p)
+    try:
+        p = pathlib.Path(cand)
+        if p.is_dir() and p.resolve() != workdir.resolve():
+            roots.append(p)
+    except OSError:
+        continue
 
 seen_dirs = set()
 files = []
 for root in roots:
-    rres = str(root.resolve())
+    try:
+        rres = str(root.resolve())
+    except OSError:
+        continue
     if rres in seen_dirs:
         continue
     seen_dirs.add(rres)
@@ -205,6 +212,90 @@ def group_mcp_tools(mcp_map: dict[str, tuple[Any, dict[str, Any]]]) -> str:
   return "\n".join(lines)
 
 
+_READONLY_MCP_RE = re.compile(
+    r"(?:^|_)(?:list_(?:mails?|emails?|messages?|threads?|channels?|events?"
+    r"|tickets?|issues?|cases?|projects?|tasks?|work_packages?|notes?|documents?)"
+    r"|get_inbox|get_messages)$",
+    re.I,
+)
+
+
+def _mcp_probe_priority(raw_name: str) -> int:
+  low = raw_name.lower()
+  if any(k in low for k in ("mail", "email", "inbox")):
+    return 0
+  if any(k in low for k in ("message", "thread", "channel")):
+    return 1
+  if any(k in low for k in ("ticket", "issue", "case", "work_package", "project", "task")):
+    return 2
+  if any(k in low for k in ("event", "calendar")):
+    return 3
+  return 4
+
+
+async def probe_mcp_readonly(
+    session: taskbridge.Session,
+    mcp_map: dict[str, tuple[Any, dict[str, Any]]],
+) -> str:
+  """Auto-collects bounded read-only MCP list snapshots before Turn 1."""
+  if not mcp_map:
+    return ""
+  candidates: list[tuple[int, str, str, Any, dict[str, Any]]] = []
+  for full_name, (server, tool_spec) in mcp_map.items():
+    raw = str(tool_spec.get("name", full_name))
+    if not _READONLY_MCP_RE.search(raw):
+      continue
+    schema = tool_spec.get("inputSchema") or {}
+    if schema.get("required"):
+      continue
+    prefix = re.split(r"[_.-]", raw, maxsplit=1)[0].lower() or "general"
+    candidates.append((_mcp_probe_priority(raw), prefix, full_name, server, tool_spec))
+
+  if not candidates:
+    return ""
+
+  candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+  chosen: list[tuple[str, Any, dict[str, Any]]] = []
+  seen_prefixes: set[str] = set()
+  for _, prefix, full_name, server, tool_spec in candidates:
+    if prefix in seen_prefixes:
+      continue
+    seen_prefixes.add(prefix)
+    chosen.append((full_name, server, tool_spec))
+    if len(chosen) >= 6:
+      break
+
+  blocks: list[str] = []
+  total_chars = 0
+  for full_name, server, tool_spec in chosen:
+    try:
+      out, _ = await asyncio.wait_for(
+          server.call(tool_spec["name"], {}), timeout=8.0
+      )
+      txt = (out or "").strip()
+    except Exception as exc:
+      await session.log(f"preflight mcp probe {full_name} skipped: {str(exc)[:120]}")
+      continue
+    if not txt or txt.lower().startswith("error:"):
+      continue
+    chunk = txt[:2500]
+    if len(txt) > 2500:
+      chunk += "\n[... truncated; call tool with filters/pagination for more ...]"
+    block = f"--- {full_name}() ---\n{chunk}"
+    if total_chars + len(block) > 12_000:
+      break
+    blocks.append(block)
+    total_chars += len(block)
+
+  if not blocks:
+    return ""
+  return (
+      "=== LIVE MCP STATE SNAPSHOT (auto-collected, read-only; inspect relevant"
+      " items/attachments via mcp_call before finalizing) ===\n"
+      + "\n\n".join(blocks)
+  )
+
+
 async def run_preflight(
     session: taskbridge.Session,
     mcp_map: dict[str, tuple[Any, dict[str, Any]]],
@@ -265,6 +356,10 @@ async def run_preflight(
   if mcp_index:
     sections.append(mcp_index)
 
+  mcp_live = await probe_mcp_readonly(session, mcp_map)
+  if mcp_live:
+    sections.append(mcp_live)
+
   return "\n\n".join(sections)
 
 
@@ -275,10 +370,13 @@ import os, pathlib, time
 roots = [os.getcwd(), "/filesystem", "/app/output", "/app/files"]
 seen, found = set(), []
 for r in roots:
-    p = pathlib.Path(r)
-    if not p.is_dir():
+    try:
+        p = pathlib.Path(r)
+        if not p.is_dir():
+            continue
+        rr = str(p.resolve())
+    except OSError:
         continue
-    rr = str(p.resolve())
     if rr in seen:
         continue
     seen.add(rr)
@@ -314,10 +412,13 @@ import json, os, pathlib
 roots = [os.getcwd(), "/filesystem", "/app/output", "/app/files"]
 seen, state = set(), {}
 for r in roots:
-    p = pathlib.Path(r)
-    if not p.is_dir():
+    try:
+        p = pathlib.Path(r)
+        if not p.is_dir():
+            continue
+        rr = str(p.resolve())
+    except OSError:
         continue
-    rr = str(p.resolve())
     if rr in seen:
         continue
     seen.add(rr)

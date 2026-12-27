@@ -1,7 +1,7 @@
 name: pe-verify-opt
-# Dev sweep of v2.4 on free Google AI Studio Gemini 3.1 Flash-Lite (high-RPD bucket).
+# Dec 27 v2.5 MCP rubric sweep on free Google AI Studio Gemini 3.5 Flash-Lite (~460 RPD remaining).
 # Before final Kaggle submission, switch to google-cloud/gemini-4-neon (Stage 2 #1 frontier model).
-model_api: gemini/gemini-3.1-flash-lite
+model_api: gemini/gemini-3.5-flash-lite
 install: >-
   uv venv --python 3.12 /opt/harness/venv
   && uv pip install --python /opt/harness/venv/bin/python -r {src}/requirements.txt
@@ -16,4 +16,4 @@ env:
   ENABLE_CRITIC: "1"
   MAX_CRITIC_ROUNDS: "1"
   CRITIC_MAX_TURNS: "6"
-  MAX_TURNS: "35"
+  MAX_TURNS: "30"
