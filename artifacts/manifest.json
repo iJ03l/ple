@@ -1,25 +1,25 @@
 {
   "format": 1,
   "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
-  "created": "2026-12-26T14:54:22Z",
+  "created": "2026-12-28T17:24:57Z",
   "harness": {
     "name": "pe-verify-opt",
-    "model_api": "gemini/gemini-helium",
-    "tree": "3b504bb1930c7187c82a763f8d315bdac5737df8700251c44cc3a2b35a55099c",
+    "model_api": "gemini/gemini-3.5-flash-lite",
+    "tree": "ccf07badd48ff457d96014e8e7510536abecb86c1b93109e5409843fdd5150b1",
     "files": {
       ".gitignore": "100644 f68009da1ae2d460f190de9856ce95053bd3e81a",
       "LICENSE": "100644 261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64",
       "README.md": "100644 bd593b27e8e363b519e57afb4accf06f137b9d87",
-      "preflight.py": "100644 b66ffda4b26f0f7361faef43f545fcdbae4abdd5",
-      "prompts.py": "100644 140b4c2dcb8e210748d498e64edd27fb4e4e09cc",
+      "preflight.py": "100644 a8a20a5a3957edc80321b4a4c60620978a3a32d4",
+      "prompts.py": "100644 8d15c879458a7dac510d775c4c3c5d3ad95a0dca",
       "requirements.txt": "100644 668baa6a0ce2a29473ceae1d8f3324b959693121",
       "serve.py": "100644 cc183760871b17db84b40a8db466fb6a05d8968b",
-      "submission.yaml": "100644 d5381d6c203ad307d301a889b0a5d4166e6e0416",
+      "submission.yaml": "100644 d96d61c2be8a5a98ea59949ecc3fbf196f3748e0",
       "taskbridge.py": "100644 26cc3d6cf8dbcaed859731ce9a6881f4ca8bfe40",
       "vision.py": "100644 1224b3026d9922e7ba997d18473d56ded6a0e5f0"
     },
-    "commit": "63f9a8bd755520b217af40855fed4262e1eb9a6d",
-    "dirty": true
+    "commit": "05fc387efbec3972e4de2ba2c16f93db95b7069b",
+    "dirty": false
   },
   "tasks": {
     "division-26-specifications": {
@@ -248,16 +248,101 @@
       "skipped": []
     },
     "data-center-site-model": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "run": "v24-helium-site",
       "trial": "data-center-site-model__ndUbKte",
       "ended": "ok",
       "reward": 1.0,
       "tree": "3b504bb1930c7187c82a763f8d315bdac5737df8700251c44cc3a2b35a55099c",
-      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
       "files": {
         "app/files/frontier__DCBim__p6_002/submission/model.ifc": "95e22f7ea1bd416405eeef5bde4a481dc5580d28"
       },
       "final_message": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "deleted": [],
+      "skipped": []
+    },
+    "engineers-estimate-check": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "v25-mcp-g1-estimate",
+      "trial": "engineers-estimate-check__6YRXTgE",
+      "ended": "ok",
+      "reward": 0.108696,
+      "tree": "ccf07badd48ff457d96014e8e7510536abecb86c1b93109e5409843fdd5150b1",
+      "files": {
+        "filesystem/Correspondence/Client/Memo_to_Callaway_2026-10-31.docx": "60f91b3e96abf79dcfe2159a86477edb91af1b7c"
+      },
+      "final_message": "be69439c4b159874822e5bc6dc2e1b4baa7155a3",
+      "deleted": [],
+      "skipped": []
+    },
+    "emergency-spillway-check": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "v25-mcp-g2-spillway",
+      "trial": "emergency-spillway-check__QZ8U8uv",
+      "ended": "ok",
+      "reward": 0.243243,
+      "tree": "ccf07badd48ff457d96014e8e7510536abecb86c1b93109e5409843fdd5150b1",
+      "files": {
+        "filesystem/Memo_to_Callaway_Spillway_2026-10-31.docx": "4a85fb507898dee4164fb6d3b304f2e32951c056"
+      },
+      "final_message": "3c1189401f6c6b8de9109643519c5a01eea888e9",
+      "deleted": [],
+      "skipped": []
+    },
+    "fire-solve-convergence": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "v25-mcp-g3-mech",
+      "trial": "fire-solve-convergence__ZhQELqu",
+      "ended": "ok",
+      "reward": 0.527132,
+      "tree": "ccf07badd48ff457d96014e8e7510536abecb86c1b93109e5409843fdd5150b1",
+      "files": {
+        "filesystem/CFDME-2025-041_transient_solve_disposition_revA.docx": "2b6da1eb9d8274abe3e45876bc83324e7d4f117b"
+      },
+      "final_message": "940fed478e6552f20069e6ff4e49ca52a2470edf",
+      "deleted": [],
+      "skipped": []
+    },
+    "les-mesh-resolution": {
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "run": "v25-mcp-g3-mech",
+      "trial": "les-mesh-resolution__ntwXSup",
+      "ended": "ok",
+      "reward": 0.219512,
+      "tree": "ccf07badd48ff457d96014e8e7510536abecb86c1b93109e5409843fdd5150b1",
+      "files": {
+        "filesystem/CFDME-2025-041_resolution_note_revA.docx": "619b22c448494fed65cbe78451ab3452a2338800"
+      },
+      "final_message": "246c41602fa82526e5b765ebce853beaac41d265",
+      "deleted": [],
+      "skipped": []
+    },
+    "fill-compaction-acceptance": {
+      "run": "v25-mcp-g4-civil",
+      "trial": "fill-compaction-acceptance__ZALhtxy",
+      "ended": "ok",
+      "reward": 1.0,
+      "tree": "ccf07badd48ff457d96014e8e7510536abecb86c1b93109e5409843fdd5150b1",
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "files": {
+        "filesystem/Thelbridge_Materials_Acceptance_Fill_Compaction_2026-0708.docx": "8deabb1ff19c6be9737db542c1543c88d3945eb0"
+      },
+      "final_message": "ec990be809a12761a979b4afdc4d45852d90878c",
+      "deleted": [],
+      "skipped": []
+    },
+    "shoring-design-verification": {
+      "run": "v25-mcp-g4-civil",
+      "trial": "shoring-design-verification__rA5b8bC",
+      "ended": "ok",
+      "reward": 0.065574,
+      "tree": "ccf07badd48ff457d96014e8e7510536abecb86c1b93109e5409843fdd5150b1",
+      "dev_set": "85ad6d96fbf76ee64d9fb6339b3bf342b07128a2ebadc0a10f008c95dac01a48",
+      "files": {
+        "filesystem/Birchwood/PackageA/00_Program/Thelbridge_Verification_Register_PkgA.xlsx": "c8a9e9c504e35488c1d58da12e4ec12ec011d63d",
+        "filesystem/Thelbridge_Verification_Memo_Item048_BlockB.docx": "b799ce7d48248eb5f564c4347332e769c8c15f38"
+      },
+      "final_message": "5c3f7c7990c5fecaab3eb8bef4d28295d73bf2ab",
       "deleted": [],
       "skipped": []
     }
